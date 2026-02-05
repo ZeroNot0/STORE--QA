@@ -54,14 +54,14 @@ const createMainWindow = () => {
   mainWindow = win
 }
 
-/** 全屏截图用于 crop 窗口（与 OCR 框选同一套流程）：Mac 用 screencapture，Win 用 screenshot-desktop */
+/** 全屏截图用于 crop 窗口（与 OCR 框选同一套流程）：截屏时隐藏主窗口，crop 关闭后由 on('closed') 恢复 */
 async function captureFullScreenForCrop () {
   if (isMac) {
     const tmpPath = path.join(os.tmpdir(), `jplinker_crop_${Date.now()}.png`)
     if (mainWindow) mainWindow.hide()
     const result = spawnSync('screencapture', ['-x', tmpPath], { stdio: 'inherit', shell: false })
-    if (mainWindow) mainWindow.show()
     if (result.status !== 0 || !fs.existsSync(tmpPath)) {
+      if (mainWindow) mainWindow.show()
       try { fs.unlinkSync(tmpPath) } catch {}
       return null
     }
@@ -72,12 +72,14 @@ async function captureFullScreenForCrop () {
       try { fs.unlinkSync(tmpPath) } catch {}
     }
   }
+  if (mainWindow) mainWindow.hide()
   try {
     const screenshot = require('screenshot-desktop')
     const img = await screenshot({ format: 'png' })
     return img.toString('base64')
   } catch (e) {
     console.error('captureFullScreenForCrop error:', e)
+    if (mainWindow) mainWindow.show()
     return null
   }
 }
@@ -106,7 +108,10 @@ const createCropWindow = (imageBase64, mode = 'ocr') => {
     if (mode === 'monitor') cropWindow.webContents.send('set-mode', 'monitor')
     cropWindow.webContents.send('screenshot-data', imageBase64)
   })
-  cropWindow.on('closed', () => { cropWindow = null })
+  cropWindow.on('closed', () => {
+    cropWindow = null
+    if (mainWindow) mainWindow.show()
+  })
 }
 
 function captureMac () {
@@ -166,21 +171,86 @@ app.whenReady().then(() => {
     if (isMac) {
       captureMac()
     } else {
+      if (mainWindow) mainWindow.hide()
       try {
         const screenshot = require('screenshot-desktop')
         screenshot({ format: 'png' }).then(img => {
           const base64 = img.toString('base64')
           createCropWindow(base64, 'ocr')
         }).catch(e => {
-          if (mainWindow) mainWindow.webContents.send('screenshot-error', e.message)
+          if (mainWindow) {
+            mainWindow.show()
+            mainWindow.webContents.send('screenshot-error', e.message)
+          }
         })
       } catch (e) {
-        if (mainWindow) mainWindow.webContents.send('screenshot-error', e.message)
+        if (mainWindow) {
+          mainWindow.show()
+          mainWindow.webContents.send('screenshot-error', e.message)
+        }
       }
     }
   })
   globalShortcut.register(isMac ? 'Cmd+Shift+V' : 'Control+Shift+V', () => {
     pasteClipboardImage()
+  })
+
+  // 用户运营助手：导出发言表为 xlsx（在 app ready 后注册，确保 renderer 可调用）
+  ipcMain.handle('export-assistant-xlsx', async (event, payload) => {
+    const ExcelJS = require('exceljs')
+    const { tableName, rows, firstPostDate, discussionSummary = '' } = payload || {}
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return { ok: false, error: '没有可导出的数据' }
+    }
+    const datePart = (firstPostDate && /^\d{4}-\d{2}-\d{2}$/.test(firstPostDate)) ? firstPostDate : ''
+    const safeName = (tableName || '发言表').replace(/[/\\*?:[\]]/g, '_').slice(0, 50)
+    const defaultName = (datePart ? `【${datePart}】` : '') + safeName + '.xlsx'
+    const result = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: defaultName,
+      filters: [{ name: 'Excel', extensions: ['xlsx'] }]
+    })
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true }
+    try {
+      const workbook = new ExcelJS.Workbook()
+      const sheetName = (tableName || '发言表').replace(/[/\\*?:[\]]/g, '_').slice(0, 31)
+      const sheet = workbook.addWorksheet(sheetName, { views: [{ state: 'frozen', ySplit: 1 }] })
+      sheet.columns = [
+        { header: '发帖序号', key: 'order', width: 10 },
+        { header: '发帖角色', key: 'roleLabel', width: 12 },
+        { header: '发言用户', key: 'nickname', width: 18 },
+        { header: '发言时间', key: 'realMessageTime', width: 18 },
+        { header: '发言内容', key: 'content', width: 50 },
+        { header: '是否回复他人', key: 'replyLabel', width: 16 },
+        { header: '日语直译', key: 'literalTranslation', width: 40 },
+        { header: '讨论总结', key: 'discussionSummary', width: 50 }
+      ]
+      sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } }
+      sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF4472C4' } }
+      rows.forEach((r, idx) => {
+        const roleLabel = r.role === '贴主' ? 'LZ' : '跟帖'
+        const replyLabel = r.isReply ? (r.replyTo ? `是 @${r.replyTo}` : '是') : '否'
+        sheet.addRow({
+          order: r.order,
+          roleLabel,
+          nickname: r.nickname,
+          realMessageTime: r.realMessageTime || r.messageTime,
+          content: r.content,
+          replyLabel,
+          literalTranslation: r.literalTranslation || '',
+          discussionSummary: idx === 0 ? (discussionSummary || '') : ''
+        })
+      })
+      if (rows.length > 1 && discussionSummary) {
+        sheet.mergeCells(2, 8, rows.length + 1, 8)
+      }
+      sheet.eachRow((row, rowNumber) => {
+        if (rowNumber > 1) row.alignment = { wrapText: true, vertical: 'top' }
+      })
+      await workbook.xlsx.writeFile(result.filePath)
+      return { ok: true, path: result.filePath }
+    } catch (e) {
+      return { ok: false, error: e.message }
+    }
   })
 })
 
@@ -285,3 +355,4 @@ ipcMain.handle('stop-monitor', async () => {
   }
   return { success: true }
 })
+

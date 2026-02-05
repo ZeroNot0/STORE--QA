@@ -63,5 +63,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const fn = (_, data) => callback(data)
     ipcRenderer.on('monitor-stopped', fn)
     return () => ipcRenderer.removeListener('monitor-stopped', fn)
-  }
+  },
+  exportAssistantXlsx: (payload) => ipcRenderer.invoke('export-assistant-xlsx', payload)
 })

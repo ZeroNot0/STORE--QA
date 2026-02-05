@@ -24,5 +24,6 @@ interface Window {
     onMonitorMessage?: (callback: (message: any) => void) => void
     onMonitorStats?: (callback: (stats: any) => void) => void
     onMonitorScreenshot?: (callback: (data: { thumbnailBase64: string; time: string }) => void) => (() => void) | undefined
+    exportAssistantXlsx: (payload: { tableName: string; firstPostDate?: string; rows: any[] }) => Promise<{ ok: boolean; canceled?: boolean; error?: string; path?: string }>
   }
 }
