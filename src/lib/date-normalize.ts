@@ -35,6 +35,12 @@ export function normalizePostDate(raw: string): string {
   return s
 }
 
+/** 发言用户中的 LZ 去掉，表中不出现 LZ。支持「名字LZ」「名字 LZ」「LZ 名字」等（只要有 LZ 即会被识别为贴主）。 */
+export function stripLZFromNickname(nickname: string): string {
+  if (!nickname || typeof nickname !== 'string') return nickname || ''
+  return nickname.replace(/\s*LZ\s*/gi, ' ').replace(/\s+/g, ' ').trim()
+}
+
 /** 去掉发言内容开头的「用户名 + 时间」，只保留正文（一般为第二行起） */
 export function cleanSpeechContent(content: string, nickname: string, messageTime: string): string {
   if (!content?.trim()) return content || ''
@@ -47,7 +53,6 @@ export function cleanSpeechContent(content: string, nickname: string, messageTim
     }
   }
   const esc = (s: string) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const nickClean = nickname.replace(/\s*LZ\s*/gi, '').trim()
   const re = new RegExp(`^\\s*${esc(nickname)}[\\sLZ]*${messageTime ? esc(messageTime) + '\\s*' : ''}\\n?`, 'i')
   const out = content.replace(re, '').trim()
   return out || content.trim()
@@ -64,23 +69,43 @@ export function extractReplyTo(content: string): string {
  */
 export function toRealMessageTime(postDateYMD: string, messageTimeRaw: string): string {
   const t = String(messageTimeRaw || '').trim()
+  const toYMD = (d: Date) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
   let dateYMD = postDateYMD
   let timePart = t
+  const isYesterdayWithColon = /(?:昨天|昨日)\s*[：:]/.test(t)
+  const isBeforeYesterdayWithColon = /前天\s*[：:]/.test(t)
+  const isTodayWithColon = /(?:今天|今日)\s*[：:]/.test(t)
   if (/昨天|昨日/.test(t)) {
-    const [y, m, d] = postDateYMD.split('-').map(Number)
-    const d2 = new Date(y, m - 1, d)
-    d2.setDate(d2.getDate() - 1)
-    dateYMD = d2.getFullYear() + '-' + String(d2.getMonth() + 1).padStart(2, '0') + '-' + String(d2.getDate()).padStart(2, '0')
+    if (isYesterdayWithColon) {
+      const base = todayLocal()
+      base.setDate(base.getDate() - 1)
+      dateYMD = toYMD(base)
+    } else if (postDateYMD) {
+      const [y, m, d] = postDateYMD.split('-').map(Number)
+      const d2 = new Date(y, m - 1, d)
+      d2.setDate(d2.getDate() - 1)
+      dateYMD = toYMD(d2)
+    }
     timePart = t.replace(/昨天|昨日/g, '').trim()
   } else if (/前天/.test(t)) {
-    const [y, m, d] = postDateYMD.split('-').map(Number)
-    const d2 = new Date(y, m - 1, d)
-    d2.setDate(d2.getDate() - 2)
-    dateYMD = d2.getFullYear() + '-' + String(d2.getMonth() + 1).padStart(2, '0') + '-' + String(d2.getDate()).padStart(2, '0')
+    if (isBeforeYesterdayWithColon) {
+      const base = todayLocal()
+      base.setDate(base.getDate() - 2)
+      dateYMD = toYMD(base)
+    } else if (postDateYMD) {
+      const [y, m, d] = postDateYMD.split('-').map(Number)
+      const d2 = new Date(y, m - 1, d)
+      d2.setDate(d2.getDate() - 2)
+      dateYMD = toYMD(d2)
+    }
     timePart = t.replace(/前天/g, '').trim()
   } else if (/今天|今日/.test(t)) {
+    if (isTodayWithColon) {
+      dateYMD = toYMD(todayLocal())
+    }
     timePart = t.replace(/今天|今日/g, '').trim()
   }
+  timePart = timePart.replace(/^[：:\s]+/, '').trim()
   const hm = timePart.match(/(\d{1,2}):(\d{2})/)
   if (hm) {
     const [, h, min] = hm

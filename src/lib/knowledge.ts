@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx'
 export function parseXlsxBuffer(buffer: ArrayBuffer): string {
   const wb = XLSX.read(buffer, { type: 'array' })
   const lines: string[] = []
-  wb.SheetNames.forEach((name, idx) => {
+  wb.SheetNames.forEach((name) => {
     const sheet = wb.Sheets[name]
     const arr = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' }) as unknown[][]
     arr.forEach((row, rowIdx) => {

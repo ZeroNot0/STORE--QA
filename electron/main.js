@@ -36,7 +36,7 @@ const createMainWindow = () => {
     height: 720,
     minWidth: 380,
     minHeight: 400,
-    alwaysOnTop: true,
+    alwaysOnTop: false,
     frame: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -167,7 +167,7 @@ app.whenReady().then(() => {
     return {}
   })
 
-  globalShortcut.register('Alt+Q', () => {
+  globalShortcut.register('Alt+L', () => {
     if (isMac) {
       captureMac()
     } else {
@@ -198,7 +198,7 @@ app.whenReady().then(() => {
   // 用户运营助手：导出发言表为 xlsx（在 app ready 后注册，确保 renderer 可调用）
   ipcMain.handle('export-assistant-xlsx', async (event, payload) => {
     const ExcelJS = require('exceljs')
-    const { tableName, rows, firstPostDate, discussionSummary = '' } = payload || {}
+    const { tableName, rows, firstPostDate, discussionSummary = '', contentTags = [] } = payload || {}
     if (!Array.isArray(rows) || rows.length === 0) {
       return { ok: false, error: '没有可导出的数据' }
     }
@@ -210,26 +210,33 @@ app.whenReady().then(() => {
       filters: [{ name: 'Excel', extensions: ['xlsx'] }]
     })
     if (result.canceled || !result.filePath) return { ok: false, canceled: true }
+    const tagsStr = Array.isArray(contentTags) ? contentTags.map(t => `【${String(t).trim()}】`).join('') : String(contentTags || '')
     try {
       const workbook = new ExcelJS.Workbook()
       const sheetName = (tableName || '发言表').replace(/[/\\*?:[\]]/g, '_').slice(0, 31)
       const sheet = workbook.addWorksheet(sheetName, { views: [{ state: 'frozen', ySplit: 1 }] })
       sheet.columns = [
-        { header: '发帖序号', key: 'order', width: 10 },
+        { header: '帖子主题', key: 'postTitle', width: 28 },
+        { header: '帖子时间', key: 'postTime', width: 14 },
+        { header: '序号', key: 'order', width: 8 },
         { header: '发帖角色', key: 'roleLabel', width: 12 },
         { header: '发言用户', key: 'nickname', width: 18 },
         { header: '发言时间', key: 'realMessageTime', width: 18 },
         { header: '发言内容', key: 'content', width: 50 },
         { header: '是否回复他人', key: 'replyLabel', width: 16 },
         { header: '日语直译', key: 'literalTranslation', width: 40 },
-        { header: '讨论总结', key: 'discussionSummary', width: 50 }
+        { header: '讨论主题', key: 'discussionSummary', width: 50 },
+        { header: '内容标签', key: 'contentTags', width: 20 }
       ]
       sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } }
       sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF4472C4' } }
+      const postTimeStr = datePart ? datePart.replace(/-/g, '/') : ''
       rows.forEach((r, idx) => {
         const roleLabel = r.role === '贴主' ? 'LZ' : '跟帖'
         const replyLabel = r.isReply ? (r.replyTo ? `是 @${r.replyTo}` : '是') : '否'
         sheet.addRow({
+          postTitle: tableName || '发言表',
+          postTime: postTimeStr,
           order: r.order,
           roleLabel,
           nickname: r.nickname,
@@ -237,11 +244,13 @@ app.whenReady().then(() => {
           content: r.content,
           replyLabel,
           literalTranslation: r.literalTranslation || '',
-          discussionSummary: idx === 0 ? (discussionSummary || '') : ''
+          discussionSummary: idx === 0 ? (discussionSummary || '') : '',
+          contentTags: idx === 0 ? tagsStr : ''
         })
       })
-      if (rows.length > 1 && discussionSummary) {
-        sheet.mergeCells(2, 8, rows.length + 1, 8)
+      if (rows.length > 1) {
+        if (discussionSummary) sheet.mergeCells(2, 10, rows.length + 1, 10)
+        if (tagsStr) sheet.mergeCells(2, 11, rows.length + 1, 11)
       }
       sheet.eachRow((row, rowNumber) => {
         if (rowNumber > 1) row.alignment = { wrapText: true, vertical: 'top' }
@@ -289,7 +298,16 @@ ipcMain.handle('select-folder', () => {
 ipcMain.handle('read-dir-files', (_, dirPath) => {
   try {
     const names = fs.readdirSync(dirPath)
-    return names.filter(n => /\.(xlsx)$/i.test(n)).map(n => path.join(dirPath, n))
+    return names.filter(n => /\.(xlsx|xls|xlsm|csv)$/i.test(n)).map(n => path.join(dirPath, n))
+  } catch {
+    return []
+  }
+})
+
+ipcMain.handle('list-subfolders', (_, dirPath) => {
+  try {
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true })
+    return entries.filter(e => e.isDirectory()).map(e => path.join(dirPath, e.name))
   } catch {
     return []
   }
@@ -301,6 +319,200 @@ ipcMain.handle('read-file-buffer', (_, filePath) => {
     return buf.toString('base64')
   } catch {
     return null
+  }
+})
+
+ipcMain.handle('export-analysis-tables', async (_, payload) => {
+  try {
+    const ExcelJS = require('exceljs')
+    const { outputDir, postTable = [], tagTable = [], userTable = [] } = payload || {}
+    if (!outputDir) return { ok: false, error: '未指定导出路径' }
+
+    const writeSheet = async (rows, fileName) => {
+      const workbook = new ExcelJS.Workbook()
+      const sheet = workbook.addWorksheet('Sheet1')
+      if (!Array.isArray(rows) || rows.length === 0) {
+        sheet.addRow([])
+      } else {
+        const headers = Object.keys(rows[0])
+        sheet.addRow(headers)
+        rows.forEach((r) => {
+          sheet.addRow(headers.map((h) => r[h]))
+        })
+        sheet.getRow(1).font = { bold: true }
+      }
+      const fullPath = path.join(outputDir, fileName)
+      await workbook.xlsx.writeFile(fullPath)
+      return fullPath
+    }
+
+    const postPath = await writeSheet(postTable, '帖子维度分析表.xlsx')
+    const tagPath = await writeSheet(tagTable, '内容标签维度分析表.xlsx')
+    const userPath = await writeSheet(userTable, '用户维度分析表.xlsx')
+    return { ok: true, paths: [postPath, tagPath, userPath] }
+  } catch (e) {
+    return { ok: false, error: e.message }
+  }
+})
+
+ipcMain.handle('export-merged-table', async (_, payload) => {
+  try {
+    const ExcelJS = require('exceljs')
+    const { outputDir, rows = [] } = payload || {}
+    if (!outputDir) return { ok: false, error: '未指定导出路径' }
+
+    const workbook = new ExcelJS.Workbook()
+    const sheet = workbook.addWorksheet('原始帖子整合')
+    if (Array.isArray(rows) && rows.length > 0) {
+      const headers = Object.keys(rows[0])
+      const headerRow = sheet.addRow(headers)
+      headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } }
+      headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF4472C4' } }
+
+      const idxLabel = headers.indexOf('帖子回复')
+      const idxContent = headers.indexOf('帖子回复内容')
+      const idxPostTime = headers.indexOf('帖子时间')
+      const idxPostTitle = headers.indexOf('帖子主题')
+      const idxDiscussion = headers.indexOf('讨论主题')
+      const idxTags = headers.indexOf('内容标签')
+      const idxNickname = headers.indexOf('发言用户')
+
+      let lastKey = ''
+      let groupIndex = -1
+
+      rows.forEach((r) => {
+        const key = `${r?.[headers[idxPostTime]] ?? ''}||${r?.[headers[idxPostTitle]] ?? ''}`
+        if (key !== lastKey) {
+          lastKey = key
+          groupIndex += 1
+        }
+        const dataRow = sheet.addRow(headers.map((h) => r[h]))
+        const baseFill = groupIndex % 2 === 0
+          ? { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F2F2' } }
+          : { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6E6E6' } }
+        dataRow.eachCell((cell) => {
+          cell.fill = baseFill
+          cell.alignment = { wrapText: true, vertical: 'top' }
+        })
+
+        const label = String(r?.['帖子回复'] || '')
+        if (idxLabel >= 0) {
+          const c = dataRow.getCell(idxLabel + 1)
+          if (label === '未回复') {
+            c.font = { color: { argb: 'FFFF0000' } }
+          } else if (label.includes('akira')) {
+            c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF3B0' } }
+          } else if (label.includes('エイレーン')) {
+            c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFC6F6D5' } }
+          }
+        }
+        if (idxContent >= 0) {
+          const c = dataRow.getCell(idxContent + 1)
+          const name = idxNickname >= 0 ? String(r?.[headers[idxNickname]] || '') : ''
+          if (name.toLowerCase().includes('akira')) {
+            c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF3B0' } }
+          } else if (name.includes('エイレーン')) {
+            c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFC6F6D5' } }
+          }
+        }
+      })
+
+      // merge per post after writing all rows
+      const colsToMerge = [idxDiscussion, idxTags, idxLabel].filter((c) => c >= 0)
+      if (colsToMerge.length > 0) {
+        let start = 2
+        let count = 0
+        let curKey = ''
+        rows.forEach((r, i) => {
+          const key = `${r?.[headers[idxPostTime]] ?? ''}||${r?.[headers[idxPostTitle]] ?? ''}`
+          if (i === 0) {
+            curKey = key
+            count = 1
+            return
+          }
+          if (key === curKey) {
+            count += 1
+            return
+          }
+          if (count > 1) {
+            const endRow = start + count - 1
+            colsToMerge.forEach((colIdx) => sheet.mergeCells(start, colIdx + 1, endRow, colIdx + 1))
+          }
+          start = start + count
+          curKey = key
+          count = 1
+        })
+        if (count > 1) {
+          const endRow = start + count - 1
+          colsToMerge.forEach((colIdx) => sheet.mergeCells(start, colIdx + 1, endRow, colIdx + 1))
+        }
+      }
+    } else {
+      sheet.addRow([])
+    }
+    const fullPath = path.join(outputDir, '原始帖子整合表.xlsx')
+    await workbook.xlsx.writeFile(fullPath)
+    return { ok: true, path: fullPath }
+  } catch (e) {
+    return { ok: false, error: e.message }
+  }
+})
+
+ipcMain.handle('export-multiweek-zip', async (_, payload) => {
+  try {
+    const archiver = require('archiver')
+    const ExcelJS = require('exceljs')
+    const { outputDir, boardName, weeks = [] } = payload || {}
+    if (!outputDir) return { ok: false, error: '未指定导出路径' }
+    if (!Array.isArray(weeks) || weeks.length === 0) return { ok: false, error: '没有可导出的数据' }
+
+    const safeBoard = (boardName || '多周统计').replace(/[/\\*?:[\]]/g, '_')
+    const zipPath = path.join(outputDir, `${safeBoard}.zip`)
+    const output = fs.createWriteStream(zipPath)
+    const archive = archiver('zip', { zlib: { level: 9 } })
+
+    const writeSheetBuffer = async (rows, sheetName) => {
+      const workbook = new ExcelJS.Workbook()
+      const sheet = workbook.addWorksheet(sheetName || 'Sheet1')
+      if (Array.isArray(rows) && rows.length > 0) {
+        const headers = Object.keys(rows[0])
+        const headerRow = sheet.addRow(headers)
+        headerRow.font = { bold: true }
+        rows.forEach((r) => sheet.addRow(headers.map((h) => r[h])))
+        sheet.eachRow((row, rowNumber) => {
+          if (rowNumber > 1) row.alignment = { wrapText: true, vertical: 'top' }
+        })
+      } else {
+        sheet.addRow([])
+      }
+      const buf = await workbook.xlsx.writeBuffer()
+      return Buffer.from(buf)
+    }
+
+    const finalizePromise = new Promise((resolve, reject) => {
+      output.on('close', () => resolve({ ok: true, path: zipPath }))
+      archive.on('error', (err) => reject(err))
+    })
+
+    archive.pipe(output)
+
+    for (const wk of weeks) {
+      const weekName = (wk?.weekName || 'week').replace(/[/\\*?:[\]]/g, '_')
+      const base = `${safeBoard}/${weekName}`
+      const postBuf = await writeSheetBuffer(wk.postTable || [], '帖子维度')
+      const tagBuf = await writeSheetBuffer(wk.tagTable || [], '标签维度')
+      const userBuf = await writeSheetBuffer(wk.userTable || [], '用户维度')
+      const mergedBuf = await writeSheetBuffer(wk.mergedTable || [], '原始帖子整合')
+      archive.append(postBuf, { name: `${base}/帖子维度分析表.xlsx` })
+      archive.append(tagBuf, { name: `${base}/内容标签维度分析表.xlsx` })
+      archive.append(userBuf, { name: `${base}/用户维度分析表.xlsx` })
+      archive.append(mergedBuf, { name: `${base}/原始帖子整合表.xlsx` })
+    }
+
+    archive.finalize()
+    return await finalizePromise
+  } catch (e) {
+    return { ok: false, error: e.message }
   }
 })
 

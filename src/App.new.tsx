@@ -161,18 +161,12 @@ export default function App() {
     screenshotRef.current = null
   }
 
-  // 重新截图
-  const takeNewScreenshot = () => {
-    clearScreenshot()
-    // 触发截图快捷键的效果需要用户手动按 Alt+Q
-  }
-
   return (
     <div className="h-screen flex flex-col bg-slate-900 text-slate-200 text-sm">
       {/* 顶部工具栏 */}
       <div className="flex items-center gap-2 p-2 border-b border-slate-700 bg-slate-800">
         <div className="px-3 py-1.5 rounded bg-slate-700 text-slate-300 font-medium">
-          截屏 Alt+Q
+          截屏 Alt+L
         </div>
         <button
           type="button"
@@ -231,15 +225,13 @@ export default function App() {
                            transition cursor-pointer"
                   style={{ maxHeight: '200px', objectFit: 'contain' }}
                   onClick={() => {
-                    // 点击可以放大查看
                     const win = window.open()
                     if (win) {
-                      win.document.write(`<img src="data:image/png;base64,${screenshotB64}" 
-                        style="max-width:100%; max-height:100vh; d12">
-              <div className="text-6xl mb-4">📸</div>
-              <div className="text-base mb-2 text-slate-400">开始截图识别</div>
-              <div className="mb-1">按 <kbd className="px-2 py-1 bg-slate-800 border border-slate-600 rounded text-cyan-400">Alt+Q</kbd> 截取屏幕</div>
-              <div>或点击 <span className="text-cyan-400">📋 粘贴图片</span> 按钮
+                      win.document.write(
+                        `<img src="data:image/png;base64,${screenshotB64}" style="max-width:100%; max-height:100vh;" />`
+                      )
+                    }
+                  }}
                 />
                 <div className="absolute inset-0 bg-black bg-opacity-0 group-hover:bg-opacity-20 
                               transition flex items-center justify-center opacity-0 group-hover:opacity-100">
@@ -263,7 +255,7 @@ export default function App() {
 
           {!screenshotB64 && (
             <div className="text-slate-500 text-xs text-center py-8">
-              <div className="mb-2">📸 使用 Alt+Q 截屏</div>
+              <div className="mb-2">📸 使用 Alt+L 截屏</div>
               <div>或点击「粘贴图片」按钮粘贴截图</div>
             </div>
           )}

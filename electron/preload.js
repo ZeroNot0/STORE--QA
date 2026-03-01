@@ -12,6 +12,7 @@ function onError(cb) {
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  platform: process.platform,
   getApiKey: () => ipcRenderer.invoke('get-api-key'),
   getApiKeyPath: () => ipcRenderer.invoke('get-api-key-path'),
   onScreenshotResult: onResult,
@@ -19,6 +20,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pasteClipboardImage: () => ipcRenderer.invoke('paste-clipboard-image'),
   selectFolder: () => ipcRenderer.invoke('select-folder'),
   readDirFiles: (dirPath) => ipcRenderer.invoke('read-dir-files', dirPath),
+  listSubfolders: (dirPath) => ipcRenderer.invoke('list-subfolders', dirPath),
   readFileBuffer: async (filePath) => {
     const b64 = await ipcRenderer.invoke('read-file-buffer', filePath)
     if (!b64) return null
@@ -27,6 +29,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i)
     return arr.buffer
   },
+  exportAnalysisTables: (payload) => ipcRenderer.invoke('export-analysis-tables', payload),
+  exportMergedTable: (payload) => ipcRenderer.invoke('export-merged-table', payload),
+  exportMultiweekZip: (payload) => ipcRenderer.invoke('export-multiweek-zip', payload),
   // LM Studio API calls
   callLMStudio: (url, options) => ipcRenderer.invoke('call-lmstudio', url, options),
   

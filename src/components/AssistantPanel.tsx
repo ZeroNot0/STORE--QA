@@ -2,7 +2,8 @@ import { useState, useEffect, useRef } from 'react'
 import { recognizeWithLMStudio } from '../lib/assistant-ocr'
 import { parseRawTextToMessages, type ParseResult, type ParsedMessage } from '../lib/local-parse'
 import { japaneseTeacher, summarizeDiscussion, type JapaneseTeacherResult, GEMINI_MODEL } from '../lib/gemini'
-import { normalizePostDate, toRealMessageTime, extractReplyTo, cleanSpeechContent, formatDateTimeToMinute } from '../lib/date-normalize'
+import { normalizePostDate, toRealMessageTime, extractReplyTo, cleanSpeechContent, formatDateTimeToMinute, stripLZFromNickname } from '../lib/date-normalize'
+import { resolveGeminiKey } from '../lib/api-keys'
 
 type TableRow = Omit<ParsedMessage, 'role'> & {
   role: '贴主' | '跟帖'
@@ -18,11 +19,11 @@ function detectIsReply(content: string): boolean {
   return /@[\w\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff\s]+/.test(content) || /@\s*/.test(content)
 }
 
-/** 凡昵称含 LZ 或与任一「曾含 LZ」的昵称相同，均为贴主；其余跟帖 */
+/** 只要昵称中含 LZ（名字+LZ 或 名字+空格+LZ 均可），即识别为贴主；与贴主同昵称（去 LZ 后）的也为贴主。表中展示的昵称统一去掉 LZ。 */
 function normalizeNicknameAndRole(messages: { nickname: string; role: string }[]): { nickname: string; role: string }[] {
   const list = messages.map((m) => {
-    const hadLZ = /LZ/i.test(m.nickname)
-    const nickname = (m.nickname || '').replace(/\s*LZ\s*/gi, '').trim()
+    const hadLZ = /LZ/i.test(m.nickname || '')
+    const nickname = stripLZFromNickname(m.nickname || '')
     return { nickname, hadLZ }
   })
   const hostNicknames = new Set(list.filter((r) => r.hadLZ).map((r) => r.nickname))
@@ -55,6 +56,7 @@ export default function AssistantPanel() {
   const [teacherLoading, setTeacherLoading] = useState(false)
   const [teacherError, setTeacherError] = useState('')
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null)
+
 
   function reorderRows(fromIndex: number, toIndex: number) {
     if (fromIndex === toIndex) return
@@ -98,6 +100,7 @@ export default function AssistantPanel() {
     }
   }, [])
 
+
   const handleParse = async () => {
     const raw = ocrText.trim()
     if (!raw) {
@@ -118,9 +121,10 @@ export default function AssistantPanel() {
       const newRows: TableRow[] = result.messages.map((m, i) => {
         const { nickname, role } = withRole[i]
         const content = cleanSpeechContent(m.content, m.nickname, m.messageTime)
+        const displayNickname = stripLZFromNickname(nickname)
         return {
           ...m,
-          nickname,
+          nickname: displayNickname,
           role: role as '贴主' | '跟帖',
           content,
           order: baseOrder + i + 1,
@@ -134,7 +138,7 @@ export default function AssistantPanel() {
       setParseLoading(false)
 
       // 解析完成后自动调用 API 填入直译与详细结果
-      const apiKey = await window.electronAPI?.getApiKey?.()
+      const apiKey = await resolveGeminiKey()
       if (apiKey && newRows.length > 0) {
         for (let i = 0; i < newRows.length; i++) {
           setAutoFillStatus(`正在填入直译 ${i + 1}/${newRows.length}`)
@@ -166,9 +170,9 @@ export default function AssistantPanel() {
       setTeacherError('请先输入或粘贴日文')
       return
     }
-    const apiKey = await window.electronAPI?.getApiKey?.()
+    const apiKey = await resolveGeminiKey()
     if (!apiKey) {
-      setTeacherError('未配置 Gemini API Key，请在 APIKEYS/APIKEYS.txt 中填写')
+      setTeacherError('未配置 Gemini API Key，请在 API Key 页面保存，或在 APIKEYS/APIKEYS.txt 中填写')
       return
     }
     setTeacherError('')
@@ -198,82 +202,77 @@ export default function AssistantPanel() {
     setTeacherResult(rows[rowIndex]?.teacherResult ?? null)
   }
 
-  const handleSummarize = async () => {
+  /** 总结内容并导出为 xlsx：调用 Gemini 生成讨论主题+内容标签 → 导出 xlsx（格式同截图），导出后不清空发言表 */
+  const handleSummarizeAndExport = async () => {
     if (rows.length === 0) {
       setSummaryError('请先解析出发言列表')
-      return
-    }
-    const apiKey = await window.electronAPI?.getApiKey?.()
-    if (!apiKey) {
-      setSummaryError('未配置 Gemini API Key，请在 APIKEYS/APIKEYS.txt 中填写')
-      return
-    }
-    setSummaryError('')
-    setSummaryLoading(true)
-    try {
-      const summary = await summarizeDiscussion(
-        apiKey,
-        rows.map((r) => ({ nickname: r.nickname, content: r.content }))
-      )
-      setDiscussionSummary(summary)
-    } catch (e: any) {
-      setSummaryError(e?.message || '总结失败')
-    } finally {
-      setSummaryLoading(false)
-    }
-  }
-
-  const handleExportXlsx = async () => {
-    if (rows.length === 0) {
-      setParseError('没有可导出的数据')
       setExportMessage('')
       return
     }
     if (typeof window.electronAPI?.exportAssistantXlsx !== 'function') {
-      setParseError('导出功能仅在 Electron 环境中可用')
-      setExportMessage('')
+      setSummaryError('导出功能仅在 Electron 环境中可用')
       return
     }
-    setExportMessage('')
-    setParseError('')
-    const firstPostDate = rows[0]?.realMessageTime?.slice(0, 10) || ''
-    const payload = {
-      tableName: tableName || '发言表',
-      firstPostDate,
-      discussionSummary: discussionSummary ?? '',
-      rows: rows.map((r) => ({
-        order: r.order,
-        role: r.role,
-        nickname: r.nickname,
-        messageTime: r.messageTime,
-        realMessageTime: formatDateTimeToMinute(r.realMessageTime),
-        content: r.content,
-        isReply: r.isReply,
-        replyTo: r.replyTo,
-        literalTranslation: r.literalTranslation || ''
-      }))
+    const apiKey = await resolveGeminiKey()
+    if (!apiKey) {
+      setSummaryError('未配置 Gemini API Key，请在 API Key 页面保存，或在 APIKEYS/APIKEYS.txt 中填写')
+      return
     }
+    setSummaryError('')
+    setParseError('')
+    setExportMessage('')
+    setSummaryLoading(true)
     try {
+      const { summary, tags } = await summarizeDiscussion(
+        apiKey,
+        rows.map((r) => ({ nickname: r.nickname, content: r.content }))
+      )
+      setDiscussionSummary(summary)
+      const firstPostDate = rows[0]?.realMessageTime?.slice(0, 10) || ''
+      const payload = {
+        tableName: tableName || '发言表',
+        firstPostDate,
+        discussionSummary: summary,
+        contentTags: tags,
+        rows: rows.map((r) => ({
+          order: r.order,
+          role: r.role,
+          nickname: r.nickname,
+          messageTime: r.messageTime,
+          realMessageTime: formatDateTimeToMinute(r.realMessageTime),
+          content: r.content,
+          isReply: r.isReply,
+          replyTo: r.replyTo,
+          literalTranslation: r.literalTranslation || ''
+        }))
+      }
       const result = await window.electronAPI.exportAssistantXlsx(payload)
-      if (result?.canceled) return
+      if (result?.canceled) {
+        setSummaryLoading(false)
+        return
+      }
       if (!result?.ok) {
         setParseError(result?.error || '导出失败')
+        setSummaryLoading(false)
         return
       }
       const pathMsg = result.path ? `已导出到：${result.path}` : '导出成功'
       setExportMessage(pathMsg)
       setTimeout(() => setExportMessage(''), 8000)
     } catch (e: any) {
-      setParseError(e?.message || '导出失败')
+      setSummaryError(e?.message || '总结或导出失败')
+    } finally {
+      setSummaryLoading(false)
     }
   }
 
   const handlePaste = () => window.electronAPI?.pasteClipboardImage?.()
+  const screenshotShortcut = (typeof window !== 'undefined' && (window as any).electronAPI?.platform === 'darwin') ? 'Option+L' : 'Alt+L'
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-slate-900 text-slate-200 text-sm">
       <div className="flex items-center gap-2 p-2 border-b border-slate-700 bg-slate-800 shrink-0">
-        <div className="px-3 py-1.5 rounded bg-slate-700 text-slate-300 font-medium">截屏 Alt+Q</div>
+        <div className="px-3 py-1.5 rounded bg-slate-700 text-slate-300 font-medium">截屏 {screenshotShortcut}</div>
         <button
           type="button"
           onClick={handlePaste}
@@ -311,7 +310,7 @@ export default function AssistantPanel() {
           </div>
           {!screenshotB64 && (
             <div className="text-slate-500 text-xs text-center py-4">
-              使用 Alt+Q 截屏或点击「粘贴图片」
+              使用 {screenshotShortcut} 截屏或点击「粘贴图片」
             </div>
           )}
         </div>
@@ -329,19 +328,27 @@ export default function AssistantPanel() {
             </button>
             <button
               type="button"
-              onClick={handleSummarize}
+              onClick={handleSummarizeAndExport}
               disabled={rows.length === 0 || summaryLoading}
               className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-white transition disabled:opacity-50 disabled:cursor-not-allowed text-xs"
             >
-              {summaryLoading ? '总结中…' : '总结全部讨论内容'}
+              {summaryLoading ? '总结并导出中…' : '总结内容并导出为 xlsx'}
             </button>
             <button
               type="button"
-              onClick={handleExportXlsx}
-              disabled={rows.length === 0}
-              className="px-3 py-1.5 rounded bg-green-600 hover:bg-green-500 text-white transition disabled:opacity-50 disabled:cursor-not-allowed text-xs"
+              onClick={() => {
+                if (rows.length === 0 && !tableName && !postDate && discussionSummary == null) return
+                setRows([])
+                setTableName('')
+                setPostDate('')
+                setDiscussionSummary(null)
+                setParseError('')
+                setExportMessage('')
+                setSummaryError('')
+              }}
+              className="px-3 py-1.5 rounded bg-red-600 hover:bg-red-500 text-white transition text-xs"
             >
-              导出为 xlsx
+              清空
             </button>
           </div>
           {parseError && <div className="text-red-400 text-xs mb-2">{parseError}</div>}

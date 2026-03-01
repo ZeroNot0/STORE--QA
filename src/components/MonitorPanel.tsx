@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Play, Pause, Square, Settings, Database, Mail } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { Play, Pause, Settings, Database, Mail } from 'lucide-react';
 
 interface EmailConfig {
   enabled: boolean;
@@ -110,8 +110,8 @@ export default function MonitorPanel() {
       setStats(prev => ({ ...prev, ...newStats }));
     };
 
-    const offMessage = api.onMonitorMessage(handleNewMessage);
-    const offStats = api.onMonitorStats(handleStats);
+    const offMessage = api.onMonitorMessage?.(handleNewMessage);
+    const offStats = api.onMonitorStats?.(handleStats);
     return () => {
       offMessage?.();
       offStats?.();

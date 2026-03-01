@@ -232,12 +232,34 @@ export async function japaneseTeacher(apiKey: string, japaneseText: string): Pro
   const strip = text.replace(/```json?\s*/gi, '').replace(/```\s*/g, '').trim()
   const braceStart = strip.indexOf('{')
   if (braceStart === -1) throw new Error('模型未返回 JSON 格式，返回内容: ' + text.slice(0, 300) + (text.length > 300 ? '…' : ''))
-  // 从第一个 { 开始匹配成对括号，提取完整 JSON
-  let depth = 0
-  let end = -1
-  for (let i = braceStart; i < strip.length; i++) {
-    if (strip[i] === '{') depth++
-    else if (strip[i] === '}') {
+  // 从第一个 { 开始匹配成对括号，忽略字符串内的 { }，避免长直译里的字符截断 JSON
+  let depth = 1
+  let end = strip.length - 1
+  let inString = false
+  let escape = false
+  for (let i = braceStart + 1; i < strip.length; i++) {
+    const c = strip[i]
+    if (inString) {
+      if (escape) {
+        escape = false
+        continue
+      }
+      if (c === '\\') {
+        escape = true
+        continue
+      }
+      if (c === '"') {
+        inString = false
+        continue
+      }
+      continue
+    }
+    if (c === '"') {
+      inString = true
+      continue
+    }
+    if (c === '{') depth++
+    else if (c === '}') {
       depth--
       if (depth === 0) {
         end = i
@@ -245,16 +267,20 @@ export async function japaneseTeacher(apiKey: string, japaneseText: string): Pro
       }
     }
   }
-  let jsonStr = end > braceStart ? strip.slice(braceStart, end + 1) : strip.slice(braceStart)
-  let parsed: Record<string, unknown>
+  let jsonStr = strip.slice(braceStart, end + 1)
+  let parsed: Record<string, unknown> | null = null
   try {
     parsed = JSON.parse(jsonStr) as Record<string, unknown>
   } catch {
-    // 模型常在字符串值内插入未转义换行，导致 JSON 无效；将换行替换为空格后再试
-    const fixed = jsonStr.replace(/\r?\n/g, ' ')
     try {
+      const fixed = jsonStr.replace(/\r?\n/g, ' ')
       parsed = JSON.parse(fixed) as Record<string, unknown>
     } catch {
+      // 仍失败则从原文提取 literalTranslation 值，保证至少能显示直译
+      const extracted = extractLiteralTranslationFromRaw(strip)
+      if (extracted !== '') {
+        return { literalTranslation: extracted.slice(0, 8000), grammarPoints: [], readingAnnotation: '' }
+      }
       throw new Error('JSON 解析失败（模型返回格式异常）。预览: ' + jsonStr.slice(0, 250) + '…')
     }
   }
@@ -269,16 +295,78 @@ export async function japaneseTeacher(apiKey: string, japaneseText: string): Pro
   return { literalTranslation, grammarPoints, readingAnnotation }
 }
 
-/** 对全部发言内容做概括性总结（中文），用于填入表格最后一列 */
+/** 从原始文本中提取 "literalTranslation" 的字符串值（兼容值内换行、未转义引号、截断） */
+function extractLiteralTranslationFromRaw(raw: string): string {
+  const key = '"literalTranslation"'
+  const i = raw.indexOf(key)
+  if (i === -1) return ''
+  const afterKey = raw.slice(i + key.length)
+  const colonQuote = afterKey.match(/\s*:\s*"/)
+  if (!colonQuote) return ''
+  const valueStart = colonQuote.index! + colonQuote[0].length
+  let end = valueStart
+  while (end < afterKey.length) {
+    if (afterKey[end] === '\\' && end + 1 < afterKey.length) {
+      end += 2
+      continue
+    }
+    if (afterKey[end] === '"') break
+    end++
+  }
+  return afterKey
+    .slice(valueStart, end)
+    .replace(/\\n/g, '\n')
+    .replace(/\\"/g, '"')
+    .trim()
+}
+
+/** 8 个内容标签（与 docs/话题标签池.md 日文原文一致，导出时格式为【xxx】【xxx】） */
+export const CONTENT_TAGS = [
+  '育成関連',
+  '戦闘関連',
+  'イベント関連',
+  'BUG関連',
+  '仕様・システム関連',
+  '課金・補填関連',
+  'ギルド関連',
+  'ソーシャル関連'
+] as const
+
+/** 中文标签 → 日文标签（Gemini 常返回中文，此处映射后保证能生成标签） */
+const TAG_ZH_TO_JA: Record<string, (typeof CONTENT_TAGS)[number]> = {
+  '育成相关': '育成関連',
+  '战斗相关': '戦闘関連',
+  '活动相关': 'イベント関連',
+  'BUG相关': 'BUG関連',
+  '仕样系统相关': '仕様・システム関連',
+  '仕样系统': '仕様・システム関連',
+  '课金补填相关': '課金・補填関連',
+  '公会相关': 'ギルド関連',
+  '社交相关': 'ソーシャル関連'
+}
+
+export type SummaryWithTags = { summary: string; tags: string[] }
+
+/** 对全部发言内容做概括性总结（中文）+ 从 8 个标签中选 1 个或多个 */
 export async function summarizeDiscussion(
   apiKey: string,
   posts: { nickname: string; content: string }[]
-): Promise<string> {
-  if (!posts.length) return ''
+): Promise<SummaryWithTags> {
+  if (!posts.length) return { summary: '', tags: [] }
   const text = posts
     .map((p, i) => `[${i + 1}] ${p.nickname}：${p.content}`)
     .join('\n')
-  const prompt = `你是一位客服总结助手。下面是一段论坛/帖子中的发言列表（可能含日语），请用中文写一段概括性总结（3～8 句话），涵盖：讨论主题、主要观点或诉求、关键结论或待解决问题。不要逐条复述，要提炼成连贯的总结。只输出总结正文，不要标题或多余说明。\n\n【发言列表】\n${text}`
+  const tagsList = CONTENT_TAGS.join('、')
+  const prompt = `你是一位客服总结助手。下面是一段论坛/帖子中的发言列表（可能含日语），请严格按 JSON 格式输出（只输出一个 JSON 对象，不要 \`\`\` 或 markdown、不要任何说明文字）：
+
+1. discussionSummary：用中文写一句概括性总结，**不超过 100 字**。涵盖：讨论主题、主要观点或关键结论。不要逐条复述，不要用英文。
+2. contentTags：从以下 8 个**日文标签**中选出与本帖讨论内容相符的一个或多个（数组），**必须原样使用这 8 个日文标签，不要改成中文**：${tagsList}
+
+输出格式（仅此一行 JSON，字符串内不要换行）：
+{"discussionSummary":"中文总结100字以内","contentTags":["育成関連","戦闘関連"]}
+
+【发言列表】
+${text}`
   const res = await fetch(`${BASE}/${getModel()}:generateContent?key=${encodeURIComponent(apiKey)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -302,5 +390,77 @@ export async function summarizeDiscussion(
     .filter(Boolean)
     .join('')
     .trim()
-  return out || '（未生成总结）'
+  const allowed = new Set<string>(CONTENT_TAGS)
+  const toJapaneseTag = (t: string): string | null => {
+    const s = t.trim()
+    if (allowed.has(s)) return s
+    const ja = TAG_ZH_TO_JA[s]
+    if (ja) return ja
+    return null
+  }
+  let summary = ''
+  let tags: string[] = []
+  const stripForSummary = (s: string) => s.replace(/^```\w*\s*/, '').replace(/\s*```\s*$/, '').replace(/\s+/g, ' ').trim()
+
+  /** JSON 解析失败或返回被截断时，从原始文本中提取 discussionSummary 的字符串值（兼容值内换行、转义） */
+  function extractSummaryFromRaw(raw: string): string {
+    const key = '"discussionSummary"'
+    const i = raw.indexOf(key)
+    if (i === -1) return ''
+    const afterKey = raw.slice(i + key.length)
+    const colonQuote = afterKey.match(/\s*:\s*"/)
+    if (!colonQuote) return ''
+    const valueStart = colonQuote.index! + colonQuote[0].length
+    let end = valueStart
+    while (end < afterKey.length) {
+      if (afterKey[end] === '\\' && end + 1 < afterKey.length) {
+        end += 2
+        continue
+      }
+      if (afterKey[end] === '"') break
+      end++
+    }
+    const value = afterKey.slice(valueStart, end).replace(/\\n/g, '\n').replace(/\\"/g, '"').trim()
+    return value
+  }
+
+  const jsonMatch = out.match(/\{[\s\S]*\}/)
+  if (jsonMatch) {
+    let parsed: { discussionSummary?: string; contentTags?: string[] } | null = null
+    try {
+      parsed = JSON.parse(jsonMatch[0]) as { discussionSummary?: string; contentTags?: string[] }
+    } catch {
+      try {
+        const normalized = jsonMatch[0].replace(/\r?\n/g, ' ').replace(/,(\s*[}\]])/g, '$1')
+        parsed = JSON.parse(normalized) as { discussionSummary?: string; contentTags?: string[] }
+      } catch {
+        // 仍失败则用正则从原文提取总结，不把整段 JSON 当总结
+        const extracted = extractSummaryFromRaw(out)
+        summary = (extracted ? stripForSummary(extracted) : '').slice(0, 100) || '（未生成总结）'
+      }
+    }
+    if (parsed) {
+      const rawSummary = String(parsed?.discussionSummary ?? '').trim()
+      summary = stripForSummary(rawSummary).slice(0, 100) || '（未生成总结）'
+      const raw = Array.isArray(parsed?.contentTags) ? parsed.contentTags : Array.isArray((parsed as any)?.content_tags) ? (parsed as any).content_tags : Array.isArray((parsed as any)?.tags) ? (parsed as any).tags : []
+      if (raw.length > 0) {
+        const seen = new Set<string>()
+        for (const t of raw) {
+          const ja = toJapaneseTag(String(t))
+          if (ja && !seen.has(ja)) {
+            seen.add(ja)
+            tags.push(ja)
+          }
+        }
+      }
+    }
+  } else {
+    const extracted = extractSummaryFromRaw(out)
+    summary = (extracted ? stripForSummary(extracted) : stripForSummary(out)).slice(0, 100) || '（未生成总结）'
+  }
+  if (summary.startsWith('{"') || summary.includes('"discussionSummary"')) {
+    const again = extractSummaryFromRaw(summary) || extractSummaryFromRaw(out)
+    if (again) summary = stripForSummary(again).slice(0, 100) || '（未生成总结）'
+  }
+  return { summary, tags }
 }

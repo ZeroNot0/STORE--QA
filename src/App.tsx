@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react'
 import AssistantPanel from './components/AssistantPanel'
+import ApiKeyPanel from './components/ApiKeyPanel'
+import DataAnalysisPanel from './components/DataAnalysisPanel'
 
 const LM_STUDIO_URL = 'http://127.0.0.1:1234'
 
@@ -19,6 +21,7 @@ async function testConnection(): Promise<{ ok: boolean; error?: string }> {
 export default function App() {
   const [connectionStatus, setConnectionStatus] = useState<'checking' | 'ok' | 'error'>('checking')
   const [connectionError, setConnectionError] = useState('')
+  const [page, setPage] = useState<'assistant' | 'api' | 'analysis'>('assistant')
 
   useEffect(() => {
     testConnection().then((result) => {
@@ -33,7 +36,32 @@ export default function App() {
   return (
     <div className="h-screen flex flex-col bg-slate-900 text-slate-200 text-sm">
       <header className="flex items-center justify-between border-b border-slate-700 bg-slate-800 px-4 py-2 shrink-0">
-        <h1 className="font-semibold text-slate-100">Jp-Linker 用户运营助手</h1>
+        <div className="flex items-center gap-3">
+          <h1 className="font-semibold text-slate-100">Jp-Linker 用户运营助手</h1>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPage('assistant')}
+              className={`px-3 py-1 rounded text-xs transition ${page === 'assistant' ? 'bg-cyan-600 text-white' : 'bg-slate-700 text-slate-200 hover:bg-slate-600'}`}
+            >
+              助手
+            </button>
+            <button
+              type="button"
+              onClick={() => setPage('api')}
+              className={`px-3 py-1 rounded text-xs transition ${page === 'api' ? 'bg-cyan-600 text-white' : 'bg-slate-700 text-slate-200 hover:bg-slate-600'}`}
+            >
+              API Key
+            </button>
+            <button
+              type="button"
+              onClick={() => setPage('analysis')}
+              className={`px-3 py-1 rounded text-xs transition ${page === 'analysis' ? 'bg-cyan-600 text-white' : 'bg-slate-700 text-slate-200 hover:bg-slate-600'}`}
+            >
+              数据分析
+            </button>
+          </div>
+        </div>
         {connectionStatus === 'checking' && (
           <span className="text-xs text-yellow-400">检测中…</span>
         )}
@@ -44,7 +72,9 @@ export default function App() {
           <span className="text-xs text-green-400">● 已连接</span>
         )}
       </header>
-      <AssistantPanel />
+      {page === 'assistant' && <AssistantPanel />}
+      {page === 'api' && <ApiKeyPanel />}
+      {page === 'analysis' && <DataAnalysisPanel />}
     </div>
   )
 }

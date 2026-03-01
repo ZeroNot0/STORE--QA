@@ -199,7 +199,7 @@ export default function App() {
     <div className="h-screen flex flex-col bg-slate-900 text-slate-200 text-sm">
       <div className="flex items-center gap-2 p-2 border-b border-slate-700 bg-slate-800">
         <div className="px-3 py-1.5 rounded bg-slate-700 text-slate-300 font-medium">
-          Screenshot Alt+Q
+          Screenshot Alt+L
         </div>
         <button
           type="button"
@@ -268,7 +268,7 @@ export default function App() {
 
           {!screenshotB64 && (
             <div className="text-slate-500 text-xs text-center py-8">
-              <div className="mb-2">Use Alt+Q to take screenshot</div>
+              <div className="mb-2">Use Alt+L to take screenshot</div>
               <div>or click Paste Image button</div>
             </div>
           )}
